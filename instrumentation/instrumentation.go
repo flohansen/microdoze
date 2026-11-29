@@ -35,7 +35,7 @@ type Instrumentation struct {
 	shutdownOnce    sync.Once
 }
 
-// NewInstrumentation creates the logger and the tracer and meter providers.
+// New creates the logger and the tracer and meter providers.
 // They are configured from environment variables first, as described by
 // LoggerConfigFromEnv, TracerConfigFromEnv and MeterConfigFromEnv, and opts
 // override them. The shutdown timeout is read from
@@ -47,7 +47,7 @@ type Instrumentation struct {
 // default slog logger and the global OpenTelemetry providers, and sets the W3C
 // TraceContext and Baggage propagator. On error, instruments that were already
 // created are shut down and the globals are left unchanged.
-func NewInstrumentation(ctx context.Context, opts ...InstrumentationOption) (*Instrumentation, error) {
+func New(ctx context.Context, opts ...InstrumentationOption) (*Instrumentation, error) {
 	instOpts := optionsFromEnv()
 	for _, opt := range opts {
 		opt(instOpts)

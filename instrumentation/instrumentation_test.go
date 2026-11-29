@@ -98,7 +98,7 @@ func TestNewInstrumentation(t *testing.T) {
 			var buf bytes.Buffer
 
 			// act
-			inst, err := NewInstrumentation(ctx, tt.opts(&buf)...)
+			inst, err := New(ctx, tt.opts(&buf)...)
 
 			// assert
 			if tt.wantErr {
