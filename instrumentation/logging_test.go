@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -158,6 +159,43 @@ func TestParseLogFormat(t *testing.T) {
 
 			// assert
 			assert.Equal(t, tt.wantFormat, format)
+		})
+	}
+}
+
+func TestLoggerConfigFromEnv(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantCfg LoggerConfig
+	}{
+		{
+			name:    "unset uses defaults",
+			wantCfg: LoggerConfig{Level: LogLevelInfo, Format: LogFormatJSON, Writer: os.Stdout},
+		},
+		{
+			name: "all set",
+			env: map[string]string{
+				"LOG_LEVEL":  "debug",
+				"LOG_FORMAT": "plain",
+				"LOG_WRITER": "stderr",
+			},
+			wantCfg: LoggerConfig{Level: LogLevelDebug, Format: LogFormatPlain, Writer: os.Stderr},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// arrange
+			for _, k := range []string{"LOG_LEVEL", "LOG_FORMAT", "LOG_WRITER"} {
+				t.Setenv(k, tt.env[k])
+			}
+
+			// act
+			cfg := LoggerConfigFromEnv()
+
+			// assert
+			assert.Equal(t, tt.wantCfg, cfg)
 		})
 	}
 }

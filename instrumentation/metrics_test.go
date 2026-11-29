@@ -3,7 +3,6 @@ package instrumentation
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"testing"
 
@@ -124,26 +123,38 @@ func TestParseMetricExporter(t *testing.T) {
 	}
 }
 
-func TestParseMetricWriter(t *testing.T) {
+func TestMeterConfigFromEnv(t *testing.T) {
 	tests := []struct {
-		name       string
-		s          string
-		wantWriter io.Writer
+		name    string
+		env     map[string]string
+		wantCfg MeterConfig
 	}{
-		{name: "stdout", s: "stdout", wantWriter: os.Stdout},
-		{name: "stderr", s: "stderr", wantWriter: os.Stderr},
-		{name: "empty defaults to stdout", s: "", wantWriter: os.Stdout},
-		{name: "unknown defaults to stdout", s: "file", wantWriter: os.Stdout},
+		{
+			name:    "unset uses defaults",
+			wantCfg: MeterConfig{Exporter: MetricExporterNone, Writer: os.Stdout},
+		},
+		{
+			name: "all set",
+			env: map[string]string{
+				"OTEL_METRICS_EXPORTER": "console",
+				"METRICS_WRITER":        "stderr",
+			},
+			wantCfg: MeterConfig{Exporter: MetricExporterConsole, Writer: os.Stderr},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// arrange
+			for _, k := range []string{"OTEL_METRICS_EXPORTER", "METRICS_WRITER"} {
+				t.Setenv(k, tt.env[k])
+			}
+
 			// act
-			w := ParseMetricWriter(tt.s)
+			cfg := MeterConfigFromEnv()
 
 			// assert
-			assert.Same(t, tt.wantWriter, w)
+			assert.Equal(t, tt.wantCfg, cfg)
 		})
 	}
 }

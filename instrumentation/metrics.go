@@ -40,14 +40,13 @@ func ParseMetricExporter(s string) MetricExporter {
 	}
 }
 
-// ParseMetricWriter parses the name of the writer used by
-// MetricExporterConsole. Unknown values fall back to stdout.
-func ParseMetricWriter(s string) io.Writer {
-	switch s {
-	case "stderr":
-		return os.Stderr
-	default:
-		return os.Stdout
+// MeterConfigFromEnv creates a meter config from the OTEL_METRICS_EXPORTER and
+// METRICS_WRITER environment variables. Unset or unknown values fall back to
+// the defaults of ParseMetricExporter and ParseWriter.
+func MeterConfigFromEnv() MeterConfig {
+	return MeterConfig{
+		Exporter: ParseMetricExporter(os.Getenv("OTEL_METRICS_EXPORTER")),
+		Writer:   ParseWriter(os.Getenv("METRICS_WRITER")),
 	}
 }
 

@@ -58,6 +58,17 @@ func ParseLogFormat(s string) LogFormat {
 	}
 }
 
+// LoggerConfigFromEnv creates a logger config from the LOG_LEVEL, LOG_FORMAT
+// and LOG_WRITER environment variables. Unset or unknown values fall back to
+// the defaults of ParseLogLevel, ParseLogFormat and ParseWriter.
+func LoggerConfigFromEnv() LoggerConfig {
+	return LoggerConfig{
+		Level:  ParseLogLevel(os.Getenv("LOG_LEVEL")),
+		Format: ParseLogFormat(os.Getenv("LOG_FORMAT")),
+		Writer: ParseWriter(os.Getenv("LOG_WRITER")),
+	}
+}
+
 // NewLogger creates a logger from the given config. A nil config falls back to
 // the zero value (info level, JSON format) and a nil writer to stdout.
 func NewLogger(cfg *LoggerConfig) *slog.Logger {

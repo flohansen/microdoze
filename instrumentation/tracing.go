@@ -40,14 +40,13 @@ func ParseTraceExporter(s string) TraceExporter {
 	}
 }
 
-// ParseTraceWriter parses the name of the writer used by TraceExporterConsole.
-// Unknown values fall back to stdout.
-func ParseTraceWriter(s string) io.Writer {
-	switch s {
-	case "stderr":
-		return os.Stderr
-	default:
-		return os.Stdout
+// TracerConfigFromEnv creates a tracer config from the OTEL_TRACES_EXPORTER
+// and TRACES_WRITER environment variables. Unset or unknown values fall back to
+// the defaults of ParseTraceExporter and ParseWriter.
+func TracerConfigFromEnv() TracerConfig {
+	return TracerConfig{
+		Exporter: ParseTraceExporter(os.Getenv("OTEL_TRACES_EXPORTER")),
+		Writer:   ParseWriter(os.Getenv("TRACES_WRITER")),
 	}
 }
 

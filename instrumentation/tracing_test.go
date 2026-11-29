@@ -2,7 +2,6 @@ package instrumentation
 
 import (
 	"bytes"
-	"io"
 	"os"
 	"testing"
 
@@ -112,26 +111,38 @@ func TestParseTraceExporter(t *testing.T) {
 	}
 }
 
-func TestParseTraceWriter(t *testing.T) {
+func TestTracerConfigFromEnv(t *testing.T) {
 	tests := []struct {
-		name       string
-		s          string
-		wantWriter io.Writer
+		name    string
+		env     map[string]string
+		wantCfg TracerConfig
 	}{
-		{name: "stdout", s: "stdout", wantWriter: os.Stdout},
-		{name: "stderr", s: "stderr", wantWriter: os.Stderr},
-		{name: "empty defaults to stdout", s: "", wantWriter: os.Stdout},
-		{name: "unknown defaults to stdout", s: "file", wantWriter: os.Stdout},
+		{
+			name:    "unset uses defaults",
+			wantCfg: TracerConfig{Exporter: TraceExporterNone, Writer: os.Stdout},
+		},
+		{
+			name: "all set",
+			env: map[string]string{
+				"OTEL_TRACES_EXPORTER": "console",
+				"TRACES_WRITER":        "stderr",
+			},
+			wantCfg: TracerConfig{Exporter: TraceExporterConsole, Writer: os.Stderr},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// arrange
+			for _, k := range []string{"OTEL_TRACES_EXPORTER", "TRACES_WRITER"} {
+				t.Setenv(k, tt.env[k])
+			}
+
 			// act
-			w := ParseTraceWriter(tt.s)
+			cfg := TracerConfigFromEnv()
 
 			// assert
-			assert.Same(t, tt.wantWriter, w)
+			assert.Equal(t, tt.wantCfg, cfg)
 		})
 	}
 }
