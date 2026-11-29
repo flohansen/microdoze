@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,17 @@ func TestNewInstrumentation(t *testing.T) {
 			wantGlobals:     true,
 		},
 		{
+			name: "from env with defaults creates no providers",
+			env: map[string]string{
+				"OTEL_TRACES_EXPORTER":  "",
+				"OTEL_METRICS_EXPORTER": "",
+			},
+			opts: func(w *bytes.Buffer) []InstrumentationOption {
+				return []InstrumentationOption{WithFromEnv()}
+			},
+			wantInstruments: 0,
+		},
+		{
 			name: "setup error leaves globals unchanged",
 			env:  map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "invalid"},
 			opts: func(w *bytes.Buffer) []InstrumentationOption {
@@ -104,6 +116,94 @@ func TestNewInstrumentation(t *testing.T) {
 				assert.IsType(t, metricnoop.MeterProvider{}, otel.GetMeterProvider())
 			}
 			assert.NoError(t, inst.Shutdown(ctx))
+		})
+	}
+}
+
+func TestWithFromEnv(t *testing.T) {
+	tests := []struct {
+		name        string
+		env         map[string]string
+		opts        []InstrumentationOption
+		wantOptions *instrumentationOptions
+	}{
+		{
+			name: "unset uses defaults",
+			wantOptions: &instrumentationOptions{
+				logger:          &LoggerConfig{Level: LogLevelInfo, Format: LogFormatJSON, Writer: os.Stdout},
+				tracer:          &TracerConfig{Exporter: TraceExporterNone, Writer: os.Stdout},
+				meter:           &MeterConfig{Exporter: MetricExporterNone, Writer: os.Stdout},
+				shutdownTimeout: defaultShutdownTimeout,
+			},
+		},
+		{
+			name: "all set",
+			env: map[string]string{
+				"LOG_LEVEL":                        "debug",
+				"LOG_FORMAT":                       "plain",
+				"LOG_WRITER":                       "stderr",
+				"OTEL_TRACES_EXPORTER":             "otlp",
+				"TRACES_WRITER":                    "stderr",
+				"OTEL_METRICS_EXPORTER":            "console",
+				"METRICS_WRITER":                   "stderr",
+				"INSTRUMENTATION_SHUTDOWN_TIMEOUT": "10s",
+			},
+			wantOptions: &instrumentationOptions{
+				logger:          &LoggerConfig{Level: LogLevelDebug, Format: LogFormatPlain, Writer: os.Stderr},
+				tracer:          &TracerConfig{Exporter: TraceExporterOTLP, Writer: os.Stderr},
+				meter:           &MeterConfig{Exporter: MetricExporterConsole, Writer: os.Stderr},
+				shutdownTimeout: 10 * time.Second,
+			},
+		},
+		{
+			name: "invalid shutdown timeout keeps default",
+			env:  map[string]string{"INSTRUMENTATION_SHUTDOWN_TIMEOUT": "soon"},
+			wantOptions: &instrumentationOptions{
+				logger:          &LoggerConfig{Level: LogLevelInfo, Format: LogFormatJSON, Writer: os.Stdout},
+				tracer:          &TracerConfig{Exporter: TraceExporterNone, Writer: os.Stdout},
+				meter:           &MeterConfig{Exporter: MetricExporterNone, Writer: os.Stdout},
+				shutdownTimeout: defaultShutdownTimeout,
+			},
+		},
+		{
+			name: "later options override env",
+			env:  map[string]string{"OTEL_TRACES_EXPORTER": "otlp"},
+			opts: []InstrumentationOption{
+				WithTracing(TracerConfig{Exporter: TraceExporterConsole}),
+				WithShutdownTimeout(time.Second),
+			},
+			wantOptions: &instrumentationOptions{
+				logger:          &LoggerConfig{Level: LogLevelInfo, Format: LogFormatJSON, Writer: os.Stdout},
+				tracer:          &TracerConfig{Exporter: TraceExporterConsole},
+				meter:           &MeterConfig{Exporter: MetricExporterNone, Writer: os.Stdout},
+				shutdownTimeout: time.Second,
+			},
+		},
+	}
+
+	envKeys := []string{
+		"LOG_LEVEL", "LOG_FORMAT", "LOG_WRITER",
+		"OTEL_TRACES_EXPORTER", "TRACES_WRITER",
+		"OTEL_METRICS_EXPORTER", "METRICS_WRITER",
+		"INSTRUMENTATION_SHUTDOWN_TIMEOUT",
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// arrange
+			for _, k := range envKeys {
+				t.Setenv(k, tt.env[k])
+			}
+			opts := &instrumentationOptions{shutdownTimeout: defaultShutdownTimeout}
+
+			// act
+			WithFromEnv()(opts)
+			for _, opt := range tt.opts {
+				opt(opts)
+			}
+
+			// assert
+			assert.Equal(t, tt.wantOptions, opts)
 		})
 	}
 }

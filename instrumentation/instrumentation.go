@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -176,6 +177,23 @@ func WithTracing(cfg TracerConfig) InstrumentationOption {
 func WithMetrics(cfg MeterConfig) InstrumentationOption {
 	return func(opts *instrumentationOptions) {
 		opts.meter = &cfg
+	}
+}
+
+// WithFromEnv configures logging, tracing, metrics and the shutdown timeout
+// from environment variables, as described by LoggerConfigFromEnv,
+// TracerConfigFromEnv and MeterConfigFromEnv. The shutdown timeout is read from
+// INSTRUMENTATION_SHUTDOWN_TIMEOUT as a time.Duration string; unset or invalid
+// values keep the current timeout. Options passed after WithFromEnv override
+// it.
+func WithFromEnv() InstrumentationOption {
+	return func(opts *instrumentationOptions) {
+		WithLogging(LoggerConfigFromEnv())(opts)
+		WithTracing(TracerConfigFromEnv())(opts)
+		WithMetrics(MeterConfigFromEnv())(opts)
+		if timeout, err := time.ParseDuration(os.Getenv("INSTRUMENTATION_SHUTDOWN_TIMEOUT")); err == nil {
+			WithShutdownTimeout(timeout)(opts)
+		}
 	}
 }
 
