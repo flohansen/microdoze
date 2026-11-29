@@ -35,17 +35,20 @@ type Instrumentation struct {
 	shutdownOnce    sync.Once
 }
 
-// NewInstrumentation creates the logger and the tracer and meter providers
-// enabled through opts. Tracing and metrics with a None exporter are skipped.
+// NewInstrumentation creates the logger and the tracer and meter providers.
+// They are configured from environment variables first, as described by
+// LoggerConfigFromEnv, TracerConfigFromEnv and MeterConfigFromEnv, and opts
+// override them. The shutdown timeout is read from
+// INSTRUMENTATION_SHUTDOWN_TIMEOUT as a time.Duration string; unset or invalid
+// values keep the default. Tracing and metrics with a None exporter are
+// skipped.
 //
 // Only after all of them were created successfully, it installs them as the
 // default slog logger and the global OpenTelemetry providers, and sets the W3C
 // TraceContext and Baggage propagator. On error, instruments that were already
 // created are shut down and the globals are left unchanged.
 func NewInstrumentation(ctx context.Context, opts ...InstrumentationOption) (*Instrumentation, error) {
-	instOpts := &instrumentationOptions{
-		shutdownTimeout: defaultShutdownTimeout,
-	}
+	instOpts := optionsFromEnv()
 	for _, opt := range opts {
 		opt(instOpts)
 	}
@@ -54,24 +57,22 @@ func NewInstrumentation(ctx context.Context, opts ...InstrumentationOption) (*In
 		shutdownTimeout: instOpts.shutdownTimeout,
 	}
 
+	logger := NewLogger(instOpts.logger)
+
 	var (
-		logger *slog.Logger
-		tp     *sdktrace.TracerProvider
-		mp     *sdkmetric.MeterProvider
-		err    error
+		tp  *sdktrace.TracerProvider
+		mp  *sdkmetric.MeterProvider
+		err error
 	)
 
-	if instOpts.logger != nil {
-		logger = NewLogger(instOpts.logger)
-	}
-	if instOpts.tracer != nil && instOpts.tracer.Exporter != TraceExporterNone {
+	if instOpts.tracer.Exporter != TraceExporterNone {
 		tp, err = NewTracerProvider(ctx, instOpts.tracer)
 		if err != nil {
 			return nil, inst.cleanupOnError(ctx, fmt.Errorf("new tracer provider: %w", err))
 		}
 		inst.instruments = append(inst.instruments, tp)
 	}
-	if instOpts.meter != nil && instOpts.meter.Exporter != MetricExporterNone {
+	if instOpts.meter.Exporter != MetricExporterNone {
 		mp, err = NewMeterProvider(ctx, instOpts.meter)
 		if err != nil {
 			return nil, inst.cleanupOnError(ctx, fmt.Errorf("new meter provider: %w", err))
@@ -79,9 +80,7 @@ func NewInstrumentation(ctx context.Context, opts ...InstrumentationOption) (*In
 		inst.instruments = append(inst.instruments, mp)
 	}
 
-	if logger != nil {
-		slog.SetDefault(logger)
-	}
+	slog.SetDefault(logger)
 	if tp != nil {
 		otel.SetTracerProvider(tp)
 	}
@@ -153,52 +152,51 @@ type instrumentationOptions struct {
 	shutdownTimeout time.Duration
 }
 
+func optionsFromEnv() *instrumentationOptions {
+	logger := LoggerConfigFromEnv()
+	tracer := TracerConfigFromEnv()
+	meter := MeterConfigFromEnv()
+
+	shutdownTimeout := defaultShutdownTimeout
+	if timeout, err := time.ParseDuration(os.Getenv("INSTRUMENTATION_SHUTDOWN_TIMEOUT")); err == nil {
+		shutdownTimeout = timeout
+	}
+
+	return &instrumentationOptions{
+		logger:          &logger,
+		tracer:          &tracer,
+		meter:           &meter,
+		shutdownTimeout: shutdownTimeout,
+	}
+}
+
 // InstrumentationOption configures NewInstrumentation.
 type InstrumentationOption func(*instrumentationOptions)
 
-// WithLogging enables a logger built from cfg and installs it as the default
-// slog logger.
+// WithLogging overrides the logger config read from the environment.
 func WithLogging(cfg LoggerConfig) InstrumentationOption {
 	return func(opts *instrumentationOptions) {
 		opts.logger = &cfg
 	}
 }
 
-// WithTracing enables a tracer provider built from cfg and installs it as the
-// global OpenTelemetry tracer provider.
+// WithTracing overrides the tracer config read from the environment.
 func WithTracing(cfg TracerConfig) InstrumentationOption {
 	return func(opts *instrumentationOptions) {
 		opts.tracer = &cfg
 	}
 }
 
-// WithMetrics enables a meter provider built from cfg and installs it as the
-// global OpenTelemetry meter provider.
+// WithMetrics overrides the meter config read from the environment.
 func WithMetrics(cfg MeterConfig) InstrumentationOption {
 	return func(opts *instrumentationOptions) {
 		opts.meter = &cfg
 	}
 }
 
-// WithFromEnv configures logging, tracing, metrics and the shutdown timeout
-// from environment variables, as described by LoggerConfigFromEnv,
-// TracerConfigFromEnv and MeterConfigFromEnv. The shutdown timeout is read from
-// INSTRUMENTATION_SHUTDOWN_TIMEOUT as a time.Duration string; unset or invalid
-// values keep the current timeout. Options passed after WithFromEnv override
-// it.
-func WithFromEnv() InstrumentationOption {
-	return func(opts *instrumentationOptions) {
-		WithLogging(LoggerConfigFromEnv())(opts)
-		WithTracing(TracerConfigFromEnv())(opts)
-		WithMetrics(MeterConfigFromEnv())(opts)
-		if timeout, err := time.ParseDuration(os.Getenv("INSTRUMENTATION_SHUTDOWN_TIMEOUT")); err == nil {
-			WithShutdownTimeout(timeout)(opts)
-		}
-	}
-}
-
 // WithShutdownTimeout sets the maximum time Shutdown waits for instruments to
-// stop. It also applies to the cleanup after a failed setup. Defaults to 5 seconds.
+// stop. It also applies to the cleanup after a failed setup. It overrides
+// INSTRUMENTATION_SHUTDOWN_TIMEOUT and defaults to 5 seconds.
 func WithShutdownTimeout(timeout time.Duration) InstrumentationOption {
 	return func(opts *instrumentationOptions) {
 		opts.shutdownTimeout = timeout

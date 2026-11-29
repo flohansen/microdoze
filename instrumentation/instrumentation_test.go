@@ -27,7 +27,8 @@ func TestNewInstrumentation(t *testing.T) {
 		opts            func(w *bytes.Buffer) []InstrumentationOption
 		wantErr         bool
 		wantInstruments int
-		wantGlobals     bool
+		wantTracer      bool
+		wantMeter       bool
 	}{
 		{
 			name:            "no options",
@@ -54,16 +55,23 @@ func TestNewInstrumentation(t *testing.T) {
 				}
 			},
 			wantInstruments: 2,
-			wantGlobals:     true,
+			wantTracer:      true,
+			wantMeter:       true,
 		},
 		{
-			name: "from env with defaults creates no providers",
-			env: map[string]string{
-				"OTEL_TRACES_EXPORTER":  "",
-				"OTEL_METRICS_EXPORTER": "",
-			},
+			name:            "env creates providers",
+			env:             map[string]string{"OTEL_TRACES_EXPORTER": "console"},
+			opts:            func(w *bytes.Buffer) []InstrumentationOption { return nil },
+			wantInstruments: 1,
+			wantTracer:      true,
+		},
+		{
+			name: "options override env",
+			env:  map[string]string{"OTEL_TRACES_EXPORTER": "console"},
 			opts: func(w *bytes.Buffer) []InstrumentationOption {
-				return []InstrumentationOption{WithFromEnv()}
+				return []InstrumentationOption{
+					WithTracing(TracerConfig{Exporter: TraceExporterNone}),
+				}
 			},
 			wantInstruments: 0,
 		},
@@ -84,9 +92,7 @@ func TestNewInstrumentation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// arrange
 			ctx := t.Context()
-			for k, v := range tt.env {
-				t.Setenv(k, v)
-			}
+			setEnv(t, tt.env)
 			resetGlobals(t)
 			logger := slog.Default()
 			var buf bytes.Buffer
@@ -107,12 +113,15 @@ func TestNewInstrumentation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, inst.instruments, tt.wantInstruments)
 			assert.ElementsMatch(t, []string{"traceparent", "tracestate", "baggage"}, otel.GetTextMapPropagator().Fields())
-			if tt.wantGlobals {
+			assert.NotSame(t, logger, slog.Default())
+			if tt.wantTracer {
 				assert.IsType(t, &sdktrace.TracerProvider{}, otel.GetTracerProvider())
-				assert.IsType(t, &sdkmetric.MeterProvider{}, otel.GetMeterProvider())
-				assert.NotSame(t, logger, slog.Default())
 			} else {
 				assert.IsType(t, tracenoop.TracerProvider{}, otel.GetTracerProvider())
+			}
+			if tt.wantMeter {
+				assert.IsType(t, &sdkmetric.MeterProvider{}, otel.GetMeterProvider())
+			} else {
 				assert.IsType(t, metricnoop.MeterProvider{}, otel.GetMeterProvider())
 			}
 			assert.NoError(t, inst.Shutdown(ctx))
@@ -120,7 +129,7 @@ func TestNewInstrumentation(t *testing.T) {
 	}
 }
 
-func TestWithFromEnv(t *testing.T) {
+func TestOptionsFromEnv(t *testing.T) {
 	tests := []struct {
 		name        string
 		env         map[string]string
@@ -181,23 +190,13 @@ func TestWithFromEnv(t *testing.T) {
 		},
 	}
 
-	envKeys := []string{
-		"LOG_LEVEL", "LOG_FORMAT", "LOG_WRITER",
-		"OTEL_TRACES_EXPORTER", "TRACES_WRITER",
-		"OTEL_METRICS_EXPORTER", "METRICS_WRITER",
-		"INSTRUMENTATION_SHUTDOWN_TIMEOUT",
-	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// arrange
-			for _, k := range envKeys {
-				t.Setenv(k, tt.env[k])
-			}
-			opts := &instrumentationOptions{shutdownTimeout: defaultShutdownTimeout}
+			setEnv(t, tt.env)
 
 			// act
-			WithFromEnv()(opts)
+			opts := optionsFromEnv()
 			for _, opt := range tt.opts {
 				opt(opts)
 			}
@@ -375,4 +374,24 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// setEnv sets the given environment variables for the test and clears all
+// other variables read by NewInstrumentation, so the host environment does not
+// leak into the test.
+func setEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+
+	keys := []string{
+		"LOG_LEVEL", "LOG_FORMAT", "LOG_WRITER",
+		"OTEL_TRACES_EXPORTER", "TRACES_WRITER",
+		"OTEL_METRICS_EXPORTER", "METRICS_WRITER",
+		"INSTRUMENTATION_SHUTDOWN_TIMEOUT",
+	}
+	for _, k := range keys {
+		t.Setenv(k, "")
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
 }
