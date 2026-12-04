@@ -4,12 +4,12 @@ package grpcserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"time"
 
+	"github.com/flohansen/microdoze/graceful"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -33,10 +33,39 @@ const (
 // Server wraps a gRPC server with graceful shutdown and, optionally, a
 // health service that reports SERVING while the server is running.
 type Server struct {
+	GRPCServer
 	listenAddr      string
 	shutdownTimeout time.Duration
-	server          GRPCServer
 	health          *health.Server
+}
+
+// GracefulStop sets all services to NOT_SERVING, so clients stop sending new
+// requests, and then gracefully stops the wrapped server. Prefer ServeGraceful
+// over calling it directly.
+func (s *Server) GracefulStop() {
+	if s.health != nil {
+		s.health.Shutdown()
+	}
+	s.GRPCServer.GracefulStop()
+}
+
+// Serve sets all registered services to SERVING and serves on lis using the
+// wrapped server. Prefer ServeGraceful, which also stops the server on
+// shutdown.
+func (s *Server) Serve(lis net.Listener) error {
+	s.updateServiceHealth(healthpb.HealthCheckResponse_SERVING)
+	return s.GRPCServer.Serve(lis)
+}
+
+// updateServiceHealth sets the status of all registered services and of the
+// overall server (""). It does nothing if health checks are disabled.
+func (s *Server) updateServiceHealth(status healthpb.HealthCheckResponse_ServingStatus) {
+	if s.health != nil {
+		for service := range s.GetServiceInfo() {
+			s.health.SetServingStatus(service, status)
+		}
+		s.health.SetServingStatus("", status)
+	}
 }
 
 // New wraps the given server, typically a *grpc.Server. It listens on
@@ -54,31 +83,20 @@ func New(server GRPCServer, opts ...Option) *Server {
 	}
 
 	s := &Server{
+		GRPCServer:      server,
 		listenAddr:      serverOpts.listenAddr,
 		shutdownTimeout: serverOpts.shutdownTimeout,
-		server:          server,
 	}
 	if serverOpts.healthCheck {
 		s.health = health.NewServer()
-		healthpb.RegisterHealthServer(s.server, s.health)
+		healthpb.RegisterHealthServer(s, s.health)
 	}
 	if serverOpts.reflection {
-		reflection.Register(s.server)
+		reflection.Register(s)
 	}
 
 	s.updateServiceHealth(healthpb.HealthCheckResponse_NOT_SERVING)
 	return s
-}
-
-// updateServiceHealth sets the status of all registered services and of the
-// overall server (""). It does nothing if health checks are disabled.
-func (s *Server) updateServiceHealth(status healthpb.HealthCheckResponse_ServingStatus) {
-	if s.health != nil {
-		for service := range s.server.GetServiceInfo() {
-			s.health.SetServingStatus(service, status)
-		}
-		s.health.SetServingStatus("", status)
-	}
 }
 
 // ServeGraceful listens on the configured address and serves until ctx is
@@ -94,52 +112,9 @@ func (s *Server) ServeGraceful(ctx context.Context) error {
 	}
 	defer lis.Close()
 
-	serveErr := make(chan error, 1)
-	go func() {
-		defer close(serveErr)
-
-		slog.Info("starting grpc server", "addr", lis.Addr().String())
-		defer slog.Info("grpc server shutdown complete")
-
-		s.updateServiceHealth(healthpb.HealthCheckResponse_SERVING)
-		if err := s.server.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-			serveErr <- err
-		}
-	}()
-
-	select {
-	case <-ctx.Done():
-		s.stop()
-		return <-serveErr
-	case err := <-serveErr:
-		s.stop()
-		return err
-	}
-}
-
-// stop gracefully stops the server and forces a hard stop if draining takes
-// longer than the shutdown timeout, e.g. because of long-lived streams.
-func (s *Server) stop() {
-	if s.health != nil {
-		s.health.Shutdown()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.server.GracefulStop()
-	}()
-
-	timer := time.NewTimer(s.shutdownTimeout)
-	defer timer.Stop()
-
-	select {
-	case <-done:
-	case <-timer.C:
-		slog.Warn("graceful shutdown timed out, forcing stop", "timeout", s.shutdownTimeout)
-		s.server.Stop()
-		<-done
-	}
+	slog.Info("starting grpc server", "addr", lis.Addr().String())
+	defer slog.Info("grpc server shutdown complete")
+	return graceful.StartGRPCServer(ctx, lis, s, graceful.WithShutdownTimeout(s.shutdownTimeout))
 }
 
 type options struct {
