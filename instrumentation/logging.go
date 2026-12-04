@@ -71,6 +71,10 @@ func LoggerConfigFromEnv() LoggerConfig {
 
 // NewLogger creates a logger from the given config. A nil config falls back to
 // the zero value (info level, JSON format) and a nil writer to stdout.
+//
+// Records logged with a context, e.g. via slog.InfoContext, include the
+// trace_id and span_id of the span in the context, if any, and the attrs
+// stored with ContextWithAttrs.
 func NewLogger(cfg *LoggerConfig) *slog.Logger {
 	if cfg == nil {
 		cfg = &LoggerConfig{}
@@ -105,5 +109,5 @@ func NewLogger(cfg *LoggerConfig) *slog.Logger {
 		handler = slog.NewJSONHandler(w, opts)
 	}
 
-	return slog.New(handler)
+	return slog.New(contextHandler{handler})
 }
