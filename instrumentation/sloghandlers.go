@@ -126,3 +126,31 @@ func traceAttrs(ctx context.Context) []slog.Attr {
 		slog.String("span_id", sc.SpanID().String()),
 	}
 }
+
+var _ slog.Handler = &levelHandler{}
+
+// levelHandler is a [slog.Handler] that drops records below level before they
+// reach the wrapped handler. Use it for handlers that have no level option of
+// their own, such as the one from
+// [go.opentelemetry.io/contrib/bridges/otelslog.NewHandler].
+type levelHandler struct {
+	// Handler receives the records at or above level.
+	slog.Handler
+	// level is the minimum level of records passed to Handler.
+	level slog.Leveler
+}
+
+// Enabled implements [slog.Handler].
+func (l *levelHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
+	return lvl >= l.level.Level() && l.Handler.Enabled(ctx, lvl)
+}
+
+// WithAttrs implements [slog.Handler].
+func (l *levelHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &levelHandler{Handler: l.Handler.WithAttrs(attrs), level: l.level}
+}
+
+// WithGroup implements [slog.Handler].
+func (l *levelHandler) WithGroup(name string) slog.Handler {
+	return &levelHandler{Handler: l.Handler.WithGroup(name), level: l.level}
+}

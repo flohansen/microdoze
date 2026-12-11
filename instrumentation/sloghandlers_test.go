@@ -225,3 +225,80 @@ func TestTraceHandler_ReturnsBaseHandlerError(t *testing.T) {
 		})
 	}
 }
+
+func TestLevelHandler(t *testing.T) {
+	tests := []struct {
+		name       string
+		level      slog.Level
+		innerLevel slog.Level
+		build      func(l *slog.Logger) *slog.Logger
+		wantMsgs   []string
+	}{
+		{
+			name:       "filters below level",
+			level:      slog.LevelInfo,
+			innerLevel: slog.LevelDebug,
+			build:      func(l *slog.Logger) *slog.Logger { return l },
+			wantMsgs:   []string{"info", "warn"},
+		},
+		{
+			name:       "inner handler level still applies",
+			level:      slog.LevelDebug,
+			innerLevel: slog.LevelWarn,
+			build:      func(l *slog.Logger) *slog.Logger { return l },
+			wantMsgs:   []string{"warn"},
+		},
+		{
+			name:       "level is kept after WithAttrs",
+			level:      slog.LevelInfo,
+			innerLevel: slog.LevelDebug,
+			build:      func(l *slog.Logger) *slog.Logger { return l.With("k", "v") },
+			wantMsgs:   []string{"info", "warn"},
+		},
+		{
+			name:       "level is kept after WithGroup",
+			level:      slog.LevelWarn,
+			innerLevel: slog.LevelDebug,
+			build:      func(l *slog.Logger) *slog.Logger { return l.WithGroup("g") },
+			wantMsgs:   []string{"warn"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// arrange
+			var buf bytes.Buffer
+			inner := slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: tt.innerLevel})
+			logger := tt.build(slog.New(&levelHandler{Handler: inner, level: tt.level}))
+
+			// act
+			logger.Debug("debug")
+			logger.Info("info")
+			logger.Warn("warn")
+
+			// assert
+			var msgs []string
+			for _, line := range decodeLines(t, &buf) {
+				msgs = append(msgs, line["msg"].(string))
+			}
+			assert.Equal(t, tt.wantMsgs, msgs)
+		})
+	}
+}
+
+func TestLevelHandler_KeepsAttrsAndGroups(t *testing.T) {
+	// arrange
+	var buf bytes.Buffer
+	inner := slog.NewJSONHandler(&buf, nil)
+	logger := slog.New(&levelHandler{Handler: inner, level: slog.LevelInfo}).
+		With("a", 1).WithGroup("g")
+
+	// act
+	logger.Info("m", "b", 2)
+
+	// assert
+	lines := decodeLines(t, &buf)
+	require.Len(t, lines, 1)
+	assert.Equal(t, float64(1), lines[0]["a"])
+	assert.Equal(t, map[string]any{"b": float64(2)}, lines[0]["g"])
+}
