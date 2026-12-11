@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net"
 
-	"github.com/flohansen/microdoze/graceful"
+	"github.com/flohansen/microdoze/v2/graceful"
 	"google.golang.org/grpc"
 )
 

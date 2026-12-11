@@ -6,7 +6,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/flohansen/microdoze/graceful"
+	"github.com/flohansen/microdoze/v2/graceful"
 )
 
 var _ HTTPServer = &http.Server{}

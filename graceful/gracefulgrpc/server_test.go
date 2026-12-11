@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flohansen/microdoze/graceful"
+	"github.com/flohansen/microdoze/v2/graceful"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"

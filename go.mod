@@ -1,4 +1,4 @@
-module github.com/flohansen/microdoze
+module github.com/flohansen/microdoze/v2
 
 go 1.27.3
 

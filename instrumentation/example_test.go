@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/flohansen/microdoze/instrumentation"
+	"github.com/flohansen/microdoze/v2/instrumentation"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 )
 
