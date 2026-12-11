@@ -29,28 +29,56 @@ func LoggingUnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx = ContextWithAttrs(ctx, callAttrs(ctx, info.FullMethod)...)
 		resp, err := handler(ctx, req)
-
-		code := status.Code(err)
-		statusCode := grpcStatusCode(code)
-		attrs := []slog.Attr{
-			slog.String(string(semconv.RPCStatusCodeKey), statusCode),
-		}
-		if isGRPCServerError(code) {
-			attrs = append(attrs, slog.String(string(semconv.ErrorTypeKey), statusCode))
-		}
-
-		lvl := slog.LevelInfo
-		if err != nil {
-			if code == codes.Internal {
-				lvl = slog.LevelError
-			} else {
-				lvl = slog.LevelWarn
-			}
-		}
-
-		slog.LogAttrs(ctx, lvl, "rpc request", attrs...)
+		logCall(ctx, err)
 		return resp, err
 	}
+}
+
+// LoggingStreamServerInterceptor returns a [grpc.StreamServerInterceptor]
+// that does for streaming calls what [LoggingUnaryServerInterceptor] does for
+// unary ones. The handler gets a [grpc.ServerStream] whose Context carries the
+// attributes of the call, and the call is logged once when the handler
+// returns, not for each message.
+func LoggingStreamServerInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		ctx := ss.Context()
+		ctx = ContextWithAttrs(ctx, callAttrs(ctx, info.FullMethod)...)
+		err := handler(srv, &serverStream{ServerStream: ss, ctx: ctx})
+		logCall(ctx, err)
+		return err
+	}
+}
+
+// serverStream is a [grpc.ServerStream] whose Context returns ctx.
+type serverStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *serverStream) Context() context.Context { return s.ctx }
+
+// logCall logs the outcome of the call whose context is ctx and which
+// returned err, as described in [LoggingUnaryServerInterceptor].
+func logCall(ctx context.Context, err error) {
+	code := status.Code(err)
+	statusCode := grpcStatusCode(code)
+	attrs := []slog.Attr{
+		slog.String(string(semconv.RPCStatusCodeKey), statusCode),
+	}
+	if isGRPCServerError(code) {
+		attrs = append(attrs, slog.String(string(semconv.ErrorTypeKey), statusCode))
+	}
+
+	lvl := slog.LevelInfo
+	if err != nil {
+		if code == codes.Internal {
+			lvl = slog.LevelError
+		} else {
+			lvl = slog.LevelWarn
+		}
+	}
+
+	slog.LogAttrs(ctx, lvl, "rpc request", attrs...)
 }
 
 // callAttrs returns the attributes that describe the call to fullMethod, such

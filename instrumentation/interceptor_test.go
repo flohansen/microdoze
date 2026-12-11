@@ -250,3 +250,122 @@ func TestLoggingUnaryServerInterceptor_Peer(t *testing.T) {
 		})
 	}
 }
+
+// fakeServerStream is a grpc.ServerStream whose Context returns ctx. Calling
+// any other method panics.
+type fakeServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *fakeServerStream) Context() context.Context { return s.ctx }
+
+func TestLoggingStreamServerInterceptor(t *testing.T) {
+	tests := []struct {
+		name          string
+		err           error
+		wantLevel     string
+		wantStatus    string
+		wantErrorType string
+	}{
+		{
+			name:       "success",
+			wantLevel:  "INFO",
+			wantStatus: "OK",
+		},
+		{
+			name:       "client error has no error type",
+			err:        status.Error(codes.NotFound, "missing"),
+			wantLevel:  "WARN",
+			wantStatus: "NOT_FOUND",
+		},
+		{
+			name:          "internal is logged as error",
+			err:           status.Error(codes.Internal, "boom"),
+			wantLevel:     "ERROR",
+			wantStatus:    "INTERNAL",
+			wantErrorType: "INTERNAL",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// arrange
+			buf := captureDefaultLogger(t)
+			interceptor := LoggingStreamServerInterceptor()
+			info := &grpc.StreamServerInfo{FullMethod: "/pkg.EchoService/Stream"}
+			handler := func(srv any, ss grpc.ServerStream) error {
+				return tt.err
+			}
+
+			// act
+			err := interceptor(nil, &fakeServerStream{ctx: context.Background()}, info, handler)
+
+			// assert
+			assert.Equal(t, tt.err, err)
+			lines := decodeLines(t, buf)
+			require.Len(t, lines, 1)
+			want := map[string]any{
+				"level":           tt.wantLevel,
+				"msg":             "rpc request",
+				"rpc.status_code": tt.wantStatus,
+			}
+			if tt.wantErrorType != "" {
+				want["error.type"] = tt.wantErrorType
+			}
+			assert.Equal(t, want, lines[0])
+		})
+	}
+}
+
+// The handler's stream carries the call attributes in its context, so records
+// logged with it carry them too, each exactly once, and the stream's original
+// context values are kept.
+func TestLoggingStreamServerInterceptor_WithLoggerHandler(t *testing.T) {
+	// arrange
+	type ctxKey struct{}
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(NewLoggerHandler(&LoggerConfig{Writer: &buf})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	ctx := peer.NewContext(spanContext(t), &peer.Peer{
+		Addr: &net.TCPAddr{IP: net.ParseIP("10.1.2.80"), Port: 4711},
+	})
+	ctx = context.WithValue(ctx, ctxKey{}, "value")
+	info := &grpc.StreamServerInfo{FullMethod: "/pkg.EchoService/Stream"}
+	var gotValue any
+	handler := func(srv any, ss grpc.ServerStream) error {
+		gotValue = ss.Context().Value(ctxKey{})
+		slog.InfoContext(ss.Context(), "inside")
+		return status.Error(codes.Internal, "boom")
+	}
+
+	// act
+	err := LoggingStreamServerInterceptor()(nil, &fakeServerStream{ctx: ctx}, info, handler)
+
+	// assert
+	require.Equal(t, codes.Internal, status.Code(err))
+	assert.Equal(t, "value", gotValue)
+	assert.Equal(t, 2, strings.Count(buf.String(), `"rpc.method"`), "once per record")
+	lines := decodeLines(t, &buf)
+	require.Len(t, lines, 2)
+	call := map[string]any{
+		"rpc.system.name":      "grpc",
+		"rpc.method":           "pkg.EchoService/Stream",
+		"network.peer.address": "10.1.2.80",
+		"network.peer.port":    float64(4711),
+		"trace_id":             testTraceID,
+		"span_id":              testSpanID,
+	}
+	inside := map[string]any{"level": "INFO", "msg": "inside"}
+	final := map[string]any{
+		"level": "ERROR", "msg": "rpc request",
+		"rpc.status_code": "INTERNAL", "error.type": "INTERNAL",
+	}
+	for k, v := range call {
+		inside[k] = v
+		final[k] = v
+	}
+	assert.Equal(t, inside, lines[0])
+	assert.Equal(t, final, lines[1])
+}
