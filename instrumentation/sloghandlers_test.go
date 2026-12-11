@@ -302,3 +302,147 @@ func TestLevelHandler_KeepsAttrsAndGroups(t *testing.T) {
 	assert.Equal(t, float64(1), lines[0]["a"])
 	assert.Equal(t, map[string]any{"b": float64(2)}, lines[0]["g"])
 }
+
+func TestContextWithAttrs(t *testing.T) {
+	// arrange
+	base := context.Background()
+
+	// act
+	same := ContextWithAttrs(base)
+	first := ContextWithAttrs(base, slog.String("a", "1"))
+	second := ContextWithAttrs(first, slog.String("b", "2"))
+	sibling := ContextWithAttrs(first, slog.String("c", "3"))
+
+	// assert
+	assert.Equal(t, base, same, "no attrs returns ctx unchanged")
+	assert.Empty(t, attrsFromContext(base))
+	assert.Equal(t, []slog.Attr{slog.String("a", "1")}, attrsFromContext(first))
+	assert.Equal(t, []slog.Attr{slog.String("a", "1"), slog.String("b", "2")}, attrsFromContext(second))
+	assert.Equal(t, []slog.Attr{slog.String("a", "1"), slog.String("c", "3")}, attrsFromContext(sibling))
+}
+
+func TestContextHandler_Handle(t *testing.T) {
+	tests := []struct {
+		name  string
+		ctx   func() context.Context
+		build func(l *slog.Logger) *slog.Logger
+		want  map[string]any
+	}{
+		{
+			name:  "without attrs adds nothing",
+			ctx:   context.Background,
+			build: func(l *slog.Logger) *slog.Logger { return l },
+			want:  map[string]any{"level": "INFO", "msg": "m", "c": float64(3)},
+		},
+		{
+			name: "adds attrs",
+			ctx: func() context.Context {
+				return ContextWithAttrs(context.Background(), slog.String("k", "v"), slog.Int("n", 1))
+			},
+			build: func(l *slog.Logger) *slog.Logger { return l.With("a", 1) },
+			want: map[string]any{
+				"level": "INFO", "msg": "m", "a": float64(1), "c": float64(3),
+				"k": "v", "n": float64(1),
+			},
+		},
+		{
+			name: "attrs are not grouped",
+			ctx: func() context.Context {
+				return ContextWithAttrs(context.Background(), slog.String("k", "v"))
+			},
+			build: func(l *slog.Logger) *slog.Logger {
+				return l.With("a", 1).WithGroup("g").With("b", 2).WithGroup("h")
+			},
+			want: map[string]any{
+				"level": "INFO", "msg": "m", "a": float64(1), "k": "v",
+				"g": map[string]any{"b": float64(2), "h": map[string]any{"c": float64(3)}},
+			},
+		},
+		{
+			name: "group attrs stay grouped",
+			ctx: func() context.Context {
+				return ContextWithAttrs(context.Background(), slog.Group("req", slog.String("id", "42")))
+			},
+			build: func(l *slog.Logger) *slog.Logger { return l.WithGroup("g") },
+			want: map[string]any{
+				"level": "INFO", "msg": "m",
+				"req": map[string]any{"id": "42"},
+				"g":   map[string]any{"c": float64(3)},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// arrange
+			var buf bytes.Buffer
+			logger := tt.build(slog.New(newContextHandler(slog.NewJSONHandler(&buf, nil))))
+
+			// act
+			logger.InfoContext(tt.ctx(), "m", "c", 3)
+
+			// assert
+			lines := decodeLines(t, &buf)
+			require.Len(t, lines, 1)
+			assert.Equal(t, tt.want, lines[0])
+		})
+	}
+}
+
+func TestContextHandler_WithAttrsAndGroupEmptyReturnSameHandler(t *testing.T) {
+	// arrange
+	h := newContextHandler(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+
+	// act / assert
+	assert.Same(t, h, h.WithAttrs(nil))
+	assert.Same(t, h, h.WithGroup(""))
+}
+
+func TestContextHandler_Enabled(t *testing.T) {
+	// arrange
+	h := newContextHandler(slog.NewJSONHandler(&bytes.Buffer{}, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	// act / assert
+	assert.False(t, h.Enabled(context.Background(), slog.LevelInfo))
+	assert.True(t, h.Enabled(context.Background(), slog.LevelWarn))
+	assert.False(t, h.WithGroup("g").Enabled(context.Background(), slog.LevelInfo))
+}
+
+func TestContextHandler_ReturnsBaseHandlerError(t *testing.T) {
+	// arrange
+	wantErr := errors.New("handle failed")
+	base := &errHandler{Handler: slog.NewJSONHandler(&bytes.Buffer{}, nil), err: wantErr}
+	h := newContextHandler(base).WithGroup("g")
+	ctx := ContextWithAttrs(context.Background(), slog.String("k", "v"))
+
+	// act
+	err := h.Handle(ctx, slog.Record{})
+
+	// assert
+	assert.ErrorIs(t, err, wantErr)
+}
+
+// Stacked as in NewLoggerHandler, both handlers keep their attributes at the
+// top level, and handlers derived from the same parent do not share groups.
+func TestContextHandler_StackedOnTraceHandler(t *testing.T) {
+	// arrange
+	var buf bytes.Buffer
+	parent := slog.New(newContextHandler(newTraceHandler(slog.NewJSONHandler(&buf, nil)))).
+		With("a", 1).WithGroup("g")
+	ctx := ContextWithAttrs(spanContext(t), slog.String("k", "v"))
+
+	// act
+	parent.WithGroup("x").InfoContext(ctx, "m", "c", 1)
+	parent.WithGroup("y").InfoContext(ctx, "m", "c", 2)
+
+	// assert
+	lines := decodeLines(t, &buf)
+	require.Len(t, lines, 2)
+	for i, group := range []string{"x", "y"} {
+		assert.Equal(t, map[string]any{
+			"level": "INFO", "msg": "m", "a": float64(1), "k": "v",
+			"trace_id": testTraceID, "span_id": testSpanID,
+			"g": map[string]any{group: map[string]any{"c": float64(i + 1)}},
+		}, lines[i])
+	}
+}

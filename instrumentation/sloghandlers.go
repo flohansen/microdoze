@@ -127,6 +127,78 @@ func traceAttrs(ctx context.Context) []slog.Attr {
 	}
 }
 
+// ctxAttrsKey is the context key of the attributes from [ContextWithAttrs].
+type ctxAttrsKey struct{}
+
+// ContextWithAttrs returns a copy of ctx that carries attrs in addition to
+// any attributes ctx already carries. The handlers from [NewLoggerHandler]
+// and [New] add them to every record logged with the returned context, as
+// top-level attributes even inside groups.
+//
+// Use it to attach what is known about a unit of work to all of its logs,
+// such as the RPC method of a call or the topic of a consumed message, without
+// passing a logger around:
+//
+//	ctx = instrumentation.ContextWithAttrs(ctx, slog.String("messaging.system", "kafka"))
+//	slog.InfoContext(ctx, "message processed") // carries messaging.system
+func ContextWithAttrs(ctx context.Context, attrs ...slog.Attr) context.Context {
+	if len(attrs) == 0 {
+		return ctx
+	}
+	prev := attrsFromContext(ctx)
+	all := make([]slog.Attr, 0, len(prev)+len(attrs))
+	all = append(all, prev...)
+	all = append(all, attrs...)
+	return context.WithValue(ctx, ctxAttrsKey{}, all)
+}
+
+// attrsFromContext returns the attributes added to ctx with
+// [ContextWithAttrs]. The caller must not modify them.
+func attrsFromContext(ctx context.Context) []slog.Attr {
+	attrs, _ := ctx.Value(ctxAttrsKey{}).([]slog.Attr)
+	return attrs
+}
+
+var _ slog.Handler = &contextHandler{}
+
+// contextHandler is a [slog.Handler] that adds the attributes from
+// [ContextWithAttrs] to every record. The attributes are always top-level,
+// even inside groups. It knows nothing about where they come from.
+type contextHandler struct {
+	topLevel
+}
+
+// newContextHandler returns a [contextHandler] that writes records to h.
+func newContextHandler(h slog.Handler) *contextHandler {
+	return &contextHandler{topLevel: newTopLevel(h)}
+}
+
+// Enabled implements [slog.Handler].
+func (c *contextHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
+	return c.handler.Enabled(ctx, lvl)
+}
+
+// Handle implements [slog.Handler].
+func (c *contextHandler) Handle(ctx context.Context, r slog.Record) error {
+	return c.handle(ctx, r, attrsFromContext(ctx))
+}
+
+// WithAttrs implements [slog.Handler].
+func (c *contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return c
+	}
+	return &contextHandler{topLevel: c.withAttrs(attrs)}
+}
+
+// WithGroup implements [slog.Handler].
+func (c *contextHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return c
+	}
+	return &contextHandler{topLevel: c.withGroup(name)}
+}
+
 var _ slog.Handler = &levelHandler{}
 
 // levelHandler is a [slog.Handler] that drops records below level before they
